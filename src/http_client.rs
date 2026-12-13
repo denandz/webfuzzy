@@ -9,6 +9,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use crate::cli::Args;
+use crate::error::Error;
 use crate::logging::AuditLogger;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,7 +110,7 @@ type HttpConnector =
     hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>;
 
 impl HttpClient {
-    pub fn new(args: &Args, audit_logger: AuditLogger) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(args: &Args, audit_logger: AuditLogger) -> Result<Self, Error> {
         // Install ring as the default crypto provider for rustls
         rustls::crypto::ring::default_provider()
             .install_default()
@@ -173,9 +174,10 @@ impl HttpClient {
             Err(e) => {
                 // The attempt never reaches the wire; still log it so the
                 // audit trail covers every payload.
+                let msg = e.to_string();
                 self.audit_logger.log_request(&request);
-                self.audit_logger.log_error(&request.request_id, &e);
-                return Err((request, e));
+                self.audit_logger.log_error(&request.request_id, &msg);
+                return Err((request, msg));
             }
         };
 
@@ -310,7 +312,7 @@ impl HttpClient {
 /// - Percent-encodes the path and query with the bare-minimum RFC 9110
 ///   encoding: only bytes that would make the request target invalid are
 ///   encoded, so payloads (e.g. `!'`) reach the wire unmodified
-fn build_uri(url: &str) -> Result<http::Uri, String> {
+fn build_uri(url: &str) -> Result<http::Uri, Error> {
     // Extract scheme + authority from original string (no normalization)
     let (scheme_authority, original_path, raw_query) = match url.find("://") {
         Some(scheme_end) => {
@@ -334,12 +336,15 @@ fn build_uri(url: &str) -> Result<http::Uri, String> {
 
             (scheme_authority, original_path, raw_query)
         }
-        None => return Err(format!("Invalid URL '{}': missing scheme", url)),
+        None => return Err(Error::MissingScheme { url: url.to_string() }),
     };
 
     // Validate that the scheme:authority is well-formed (not used further;
     // the URI is reconstructed from the original string, not this parse).
-    url::Url::parse(scheme_authority).map_err(|e| format!("Invalid URL '{}': {}", url, e))?;
+    url::Url::parse(scheme_authority).map_err(|e| Error::InvalidUrl {
+        url: url.to_string(),
+        source: e,
+    })?;
 
     // Percent-encode path and query with the bare-minimum encoding so
     // payload bytes are not rewritten beyond protocol requirements.
@@ -355,7 +360,10 @@ fn build_uri(url: &str) -> Result<http::Uri, String> {
         None => format!("{}{}", scheme_authority, encoded_path),
     };
 
-    http::Uri::from_str(&uri_string).map_err(|e| format!("Invalid URI '{}': {}", uri_string, e))
+    http::Uri::from_str(&uri_string).map_err(|e| Error::InvalidUri {
+        uri: uri_string,
+        source: e,
+    })
 }
 
 /// Extract headers from a hyper request/response for logging: names
@@ -491,5 +499,51 @@ mod tests {
     fn path_is_preserved_raw() {
         let uri = build_uri("http://example.com/a/../../../q?x=1").unwrap();
         assert_eq!(uri.to_string(), "http://example.com/a/../../../q?x=1");
+    }
+
+    #[test]
+    fn build_uri_rejects_missing_scheme() {
+        // no "://" anywhere in the string
+        assert!(matches!(
+            build_uri("example.com/path"),
+            Err(Error::MissingScheme { .. })
+        ));
+        // single-colon schemes are not accepted either
+        assert!(matches!(
+            build_uri("http:example.com"),
+            Err(Error::MissingScheme { .. })
+        ));
+    }
+
+    #[test]
+    fn build_uri_rejects_malformed_authority() {
+        // empty scheme:authority fails url::Url validation
+        assert!(matches!(
+            build_uri("://path"),
+            Err(Error::InvalidUrl { .. })
+        ));
+    }
+
+    #[test]
+    fn build_uri_rejects_non_ascii_authority() {
+        // url::Url::parse accepts IDNA hosts, but http::Uri::from_str
+        // requires ASCII - the reconstructed URI must be rejected
+        assert!(matches!(
+            build_uri("http://exämple.com/"),
+            Err(Error::InvalidUri { .. })
+        ));
+    }
+
+    #[test]
+    fn error_messages_include_context() {
+        let err = build_uri("example.com").unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("example.com"), "message must name the input: {msg}");
+        assert!(msg.contains("missing scheme"), "got: {msg}");
+
+        let err = build_uri("://path").unwrap_err();
+        // context + source chain both render
+        let msg = err.to_string();
+        assert!(msg.contains("invalid URL"), "got: {msg}");
     }
 }

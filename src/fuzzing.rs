@@ -7,6 +7,7 @@ use tokio::sync::Semaphore;
 use crate::baseline::BaselineResult;
 use crate::cli::Args;
 use crate::clustering::{self, DbscanResult};
+use crate::error::Error;
 use crate::http_client::{HttpClient, RequestResult, ResponseFeatures};
 use crate::marker;
 
@@ -33,8 +34,8 @@ pub async fn run_fuzzing(
     client: &HttpClient,
     args: &Args,
     baseline: &BaselineResult,
-) -> Result<FuzzingResult, Box<dyn std::error::Error>> {
-    let url = args.url.clone().ok_or("URL is required for fuzzing")?;
+) -> Result<FuzzingResult, Error> {
+    let url = args.url.clone().ok_or(Error::MissingUrl)?;
     let wordlist = load_wordlist(args)?;
     if wordlist.is_empty() {
         return Ok(create_empty_result());
@@ -72,11 +73,9 @@ pub async fn run_fuzzing(
         .map_or(false, |b| marker::has_span(b, &marker_bytes));
     let header_has_span = marker::headers_have_span(&headers, &marker_bytes);
     if !url_has_span && !body_has_span && !header_has_span {
-        return Err(format!(
-            "no payload span found in URL, body, or headers: wrap the original value in '{}' pairs, e.g. ?id=§1§ or -H 'X-Api-Key: §key§'",
-            args.marker
-        )
-        .into());
+        return Err(Error::MissingMarkerSpan {
+            marker: args.marker.clone(),
+        });
     }
 
     // NOTE: header key/value fuzzing and hyper's parsing logic.
@@ -342,9 +341,9 @@ pub const CLUSTER_MIN_SAMPLES: usize = 3;
 
 static DEFAULT_WORDLIST: &[u8] = include_bytes!("../wordlists/CrazyDoIsDiscountFuzzList.txt");
 
-fn load_wordlist(args: &Args) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
+fn load_wordlist(args: &Args) -> Result<Vec<Vec<u8>>, Error> {
     let bytes = if let Some(ref path) = args.wordlist {
-        std::fs::read(path)?
+        std::fs::read(path).map_err(|e| Error::io("read", path, e))?
     } else {
         DEFAULT_WORDLIST.to_vec()
     };
@@ -385,5 +384,25 @@ fn create_empty_result() -> FuzzingResult {
         response_features: Vec::new(),
         payload_length_correlation: None,
         ttfb_baseline_ref: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn wordlist_missing_file_reports_path() {
+        let args = Args::parse_from(["webfuzzy", "--wordlist", "/nonexistent/words.txt"]);
+        let err = load_wordlist(&args).unwrap_err();
+        match err {
+            Error::Io { action, path, source } => {
+                assert_eq!(action, "read");
+                assert!(path.to_string_lossy().ends_with("words.txt"));
+                assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("expected Io variant, got: {other:?}"),
+        }
     }
 }

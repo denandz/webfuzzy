@@ -2,6 +2,7 @@ pub mod baseline;
 pub mod cli;
 pub mod clustering;
 pub mod encoding;
+pub mod error;
 pub mod fuzzing;
 pub mod http_client;
 pub mod logging;

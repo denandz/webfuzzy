@@ -3,12 +3,12 @@
 //! Re-computes the DBSCAN clustering from the recorded responses and
 //! displays the results without sending any requests.
 
-use std::error::Error;
 use std::io::Read;
 use std::path::Path;
 
 use crate::cli::Args;
 use crate::clustering;
+use crate::error::Error;
 use crate::fuzzing::{self, FuzzingResult};
 use crate::logging::Report;
 use crate::reporting;
@@ -19,9 +19,8 @@ use crate::reporting;
 /// `report_*.json.xz` form that large reports are automatically saved as.
 /// Compression is transparent: the JSON is parsed directly out of the
 /// decoded stream.
-pub fn load_report(path: &Path) -> Result<Report, Box<dyn Error>> {
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("could not read '{}': {}", path.display(), e))?;
+pub fn load_report(path: &Path) -> Result<Report, Error> {
+    let file = std::fs::File::open(path).map_err(|e| Error::io("read", path, e))?;
 
     let mut reader: Box<dyn Read> = if path.extension().is_some_and(|e| e == "xz") {
         Box::new(xz2::read::XzDecoder::new(file))
@@ -30,10 +29,9 @@ pub fn load_report(path: &Path) -> Result<Report, Box<dyn Error>> {
     };
 
     let report: Report = serde_json::from_reader(&mut reader).map_err(|e| {
-        format!(
-            "'{}' is not a valid webfuzzy report file: {}",
-            path.display(),
-            e
+        Error::json(
+            format!("'{}' is not a valid webfuzzy report file", path.display()),
+            e,
         )
     })?;
     Ok(report)
@@ -45,14 +43,13 @@ pub fn load_report(path: &Path) -> Result<Report, Box<dyn Error>> {
 /// baseline TTFB reference is rebuilt from the recorded baseline (so the
 /// current `--timing-jitter` floor applies). The current `--max-clusters`
 /// and `--disable-timing` settings shape the re-computed result.
-pub fn reanalyze(report: &Report, args: &Args) -> Result<FuzzingResult, Box<dyn Error>> {
-    let stored = report.fuzzing.as_ref().ok_or_else(|| -> Box<dyn Error> {
-        "report contains no fuzzing data (it was written by an older webfuzzy \
-         version) - only runs recorded with fuzzing features can be re-analyzed"
-            .into()
-    })?;
+pub fn reanalyze(report: &Report, args: &Args) -> Result<FuzzingResult, Error> {
+    let stored = report
+        .fuzzing
+        .as_ref()
+        .ok_or(Error::NoFuzzingData)?;
     if stored.response_features.is_empty() {
-        return Err("report recorded no successful fuzzing responses to cluster".into());
+        return Err(Error::NoResponses);
     }
 
     let ttfb_ref = (!args.disable_timing)
@@ -86,7 +83,7 @@ pub fn reanalyze(report: &Report, args: &Args) -> Result<FuzzingResult, Box<dyn 
 }
 
 /// Read one file, re-compute, print. No network I/O.
-pub fn run_replay(args: &Args, path: &Path) -> Result<(), Box<dyn Error>> {
+pub fn run_replay(args: &Args, path: &Path) -> Result<(), Error> {
     println!("{}", "Webfuzzy - offline re-analysis");
     println!("{}", "=".repeat(40));
     println!("Report: {}", path.display());
@@ -235,6 +232,62 @@ mod tests {
         let dir = TmpDir::new("invalid");
         let path = dir.0.join("report_test.json");
         std::fs::write(&path, "not json").unwrap();
-        assert!(load_report(&path).is_err());
+        let err = load_report(&path).unwrap_err();
+        // malformed JSON must surface as the Json variant, with the path
+        // named in the context
+        assert!(matches!(err, Error::Json { .. }), "got: {err:?}");
+        assert!(err.to_string().contains("report_test.json"));
+    }
+
+    #[test]
+    fn load_report_missing_file_names_the_path() {
+        let err = load_report(Path::new("/nonexistent/webfuzzy_test_report.json"))
+            .unwrap_err();
+        match err {
+            Error::Io { action, path, source } => {
+                assert_eq!(action, "read");
+                assert!(path.to_string_lossy().ends_with("webfuzzy_test_report.json"));
+                assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("expected Io variant, got: {other:?}"),
+        }
+    }
+
+    /// Default Args for reanalyze tests (all clap defaults).
+    fn default_args() -> Args {
+        use clap::Parser;
+        Args::parse_from(["webfuzzy"])
+    }
+
+    #[test]
+    fn reanalyze_rejects_report_without_fuzzing_data() {
+        let mut report = sample_report();
+        report.fuzzing = None;
+        let err = reanalyze(&report, &default_args()).unwrap_err();
+        assert!(matches!(err, Error::NoFuzzingData), "got: {err:?}");
+        assert!(err.to_string().contains("older webfuzzy"));
+    }
+
+    #[test]
+    fn reanalyze_rejects_report_with_no_responses() {
+        let mut report = sample_report();
+        report
+            .fuzzing
+            .as_mut()
+            .unwrap()
+            .response_features
+            .clear();
+        let err = reanalyze(&report, &default_args()).unwrap_err();
+        assert!(matches!(err, Error::NoResponses), "got: {err:?}");
+    }
+
+    #[test]
+    fn reanalyze_recomputes_from_sample_report() {
+        let report = sample_report();
+        // sanity: the happy path still works with default args
+        let result = reanalyze(&report, &default_args()).unwrap();
+        assert_eq!(result.total_requests, 1);
+        assert_eq!(result.successful_requests, 1);
+        assert_eq!(result.response_features.len(), 1);
     }
 }

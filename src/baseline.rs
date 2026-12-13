@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::cli::Args;
+use crate::error::Error;
 use crate::http_client::{HttpClient, RequestResult};
 use crate::marker;
 
@@ -22,7 +23,7 @@ pub struct BaselineResult {
 pub async fn run_baseline(
     client: &HttpClient,
     args: &Args,
-) -> Result<BaselineResult, Box<dyn std::error::Error>> {
+) -> Result<BaselineResult, Error> {
     if args.skip_baseline {
         return Ok(BaselineResult {
             request_count: 0,

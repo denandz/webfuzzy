@@ -1,3 +1,4 @@
+use anyhow::Context;
 use clap::Parser;
 use webfuzzy::baseline;
 use webfuzzy::cli::{Args, Config};
@@ -8,7 +9,7 @@ use webfuzzy::replay;
 use webfuzzy::reporting;
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> anyhow::Result<()> {
     // parse arguments and generate a config struct
     let args = Args::parse();
     let config = Config::new(args);
@@ -19,13 +20,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // file without sending any requests. No audit logger - the input file
     // is only ever read.
     if let Some(ref report_path) = args.report {
-        return replay::run_replay(args, report_path);
+        return replay::run_replay(args, report_path).context("offline re-analysis failed");
     }
 
-    let url = args
-        .url
-        .clone()
-        .ok_or("either --url (live scan) or --report <file> (offline re-analysis) is required")?;
+    let url = args.url.clone().ok_or_else(|| {
+        anyhow::anyhow!("either --url (live scan) or --report <file> (offline re-analysis) is required")
+    })?;
 
     println!("{}", "Webfuzzy - Web Request Fuzzer");
     println!("{}", "=".repeat(40));
@@ -83,7 +83,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", "[+] STAGE 1: BASELINE");
     println!("{}", "-".repeat(21));
 
-    let baseline_results = baseline::run_baseline(&http_client, args).await?;
+    let baseline_results = baseline::run_baseline(&http_client, args)
+        .await
+        .context("baseline stage failed")?;
 
     reporting::print_baseline_summary(&baseline_results);
     println!();
@@ -94,7 +96,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", "[+] STAGE 2: FUZZING");
     println!("{}", "-".repeat(20));
 
-    let fuzz_result = fuzzing::run_fuzzing(&http_client, args, &baseline_results).await?;
+    let fuzz_result = fuzzing::run_fuzzing(&http_client, args, &baseline_results)
+        .await
+        .context("fuzzing stage failed")?;
     reporting::print_fuzzing_summary(&fuzz_result);
     reporting::print_outlier_details(&fuzz_result);
 

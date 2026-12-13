@@ -7,6 +7,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::baseline::BaselineResult;
+use crate::error::Error;
 use crate::fuzzing::FuzzingResult;
 use crate::http_client::{HttpRequest, HttpResponse};
 
@@ -225,7 +226,7 @@ impl AuditLogger {
         scan_info: &ScanInfo,
         baseline: &BaselineResult,
         fuzzing: &FuzzingResult,
-    ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    ) -> Result<PathBuf, Error> {
         let inner = self.inner.lock().unwrap();
 
         let summary = ScanSummary {
@@ -247,9 +248,10 @@ impl AuditLogger {
         let output_path = inner
             .output_dir
             .join(format!("report_{}_{}.json", timestamp, inner.file_id));
-        let json = serde_json::to_string_pretty(&report)?;
+        let json =
+            serde_json::to_string_pretty(&report).map_err(|e| Error::json("serialize report", e))?;
         let len = json.len().try_into().unwrap_or(0);
-        std::fs::write(&output_path, json)?;
+        std::fs::write(&output_path, &json).map_err(|e| Error::io("write", &output_path, e))?;
 
         if len <= XZ_THRESHOLD {
             return Ok(output_path);
@@ -278,7 +280,7 @@ impl AuditLogger {
                     inner.log_path.display(),
                     e
                 );
-                Err(Box::new(e))
+                Err(Error::io("compress", &output_path, e))
             }
         }
     }
