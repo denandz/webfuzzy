@@ -387,22 +387,7 @@ fn create_empty_result() -> FuzzingResult {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::Parser;
 
-    #[test]
-    fn wordlist_missing_file_reports_path() {
-        let args = Args::parse_from(["webfuzzy", "--wordlist", "/nonexistent/words.txt"]);
-        let err = load_wordlist(&args).unwrap_err();
-        match err {
-            Error::Io { action, path, source } => {
-                assert_eq!(action, "read");
-                assert!(path.to_string_lossy().ends_with("words.txt"));
-                assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
-            }
-            other => panic!("expected Io variant, got: {other:?}"),
-        }
-    }
-}
+#[cfg(test)]
+#[path = "tests/fuzzing.rs"]
+mod tests;
